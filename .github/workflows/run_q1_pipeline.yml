@@ -1,0 +1,52 @@
+﻿name: Run Q1 Post-AGB Pipeline v3.3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-q1-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Pre-install astrophysics stack
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scipy pandas matplotlib pyarrow pyyaml astropy astroquery celerite2 dynesty lightkurve
+
+      - name: Unpack archival data bundle
+        run: unzip -q -o postagb-q1-data.zip
+
+      - name: Execute heavy Q1 pipeline v3.3
+        run: python -u kaggle_q1_postagb_pipeline_v33.py
+
+      - name: Upload final deliverables zip
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: q1_postagb_deliverables
+          path: q1_postagb_deliverables.zip
+          archive: false
+          if-no-files-found: warn
+
+      - name: Upload audit report & per-star checkpoints
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: q1_postagb_checkpoints_and_logs
+          path: |
+            q1_postagb_output/RUN_AUDIT_REPORT.md
+            q1_postagb_output/results/
+            q1_postagb_output/checkpoints/
+            q1_postagb_output/paper/
+          if-no-files-found: warn
