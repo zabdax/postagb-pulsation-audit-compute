@@ -1,4 +1,4 @@
-﻿name: Run Q1 Post-AGB Pipeline v3.3
+﻿name: Run Q1 Post-AGB Pipeline v3.4
 
 on:
   workflow_dispatch:
@@ -27,8 +27,8 @@ jobs:
       - name: Unpack archival data bundle
         run: unzip -q -o postagb-q1-data.zip
 
-      - name: Execute heavy Q1 pipeline v3.3
-        run: python -u kaggle_q1_postagb_pipeline_v33.py
+      - name: Execute heavy Q1 pipeline v3.4
+        run: python -u kaggle_q1_postagb_pipeline_v34.py
 
       - name: Upload final deliverables zip
         if: always()
