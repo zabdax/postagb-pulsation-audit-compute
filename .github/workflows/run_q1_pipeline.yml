@@ -1,4 +1,4 @@
-﻿name: Run Q1 Post-AGB Pipeline v3.4
+﻿name: Run Q1 Post-AGB Pipeline v3.6 (Parallel Matrix)
 
 on:
   workflow_dispatch:
@@ -6,47 +6,157 @@ on:
 permissions:
   contents: read
 
-jobs:
-  run-q1-audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v7
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-
-      - name: Pre-install astrophysics stack
-        run: |
-          python -m pip install --upgrade pip
-          pip install numpy scipy pandas matplotlib pyarrow pyyaml astropy astroquery celerite2 dynesty lightkurve
-
-      - name: Unpack archival data bundle
+      - name: Install prepare stack
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy astroquery
+      - name: Unpack archival bundle
         run: unzip -q -o postagb-q1-data.zip
+      - name: Run prepare stage (Kluska SED + VizieR + ZTF nobs>=50)
+        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage prepare
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prepared-state
+          path: q1_postagb_output/prepared/
+          retention-days: 5
 
-      - name: Execute heavy Q1 pipeline v3.4
-        run: python -u kaggle_q1_postagb_pipeline_v34.py
-
-      - name: Upload final deliverables zip
+  cool:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install cool stack
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - uses: actions/download-artifact@v7
+        with:
+          name: prepared-state
+          path: q1_postagb_output/prepared/
+      - name: Run cool shard ${{ matrix.shard }}/4
+        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage cool --shard-idx ${{ matrix.shard }} --num-shards 4
+      - uses: actions/upload-artifact@v7
         if: always()
-        uses: actions/upload-artifact@v7
+        with:
+          name: cool-shard-${{ matrix.shard }}
+          path: q1_postagb_output/checkpoints/
+          if-no-files-found: warn
+          retention-days: 5
+
+  calib:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        window: [0, 1, 2]
+        part: [0, 1]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install calib stack
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - uses: actions/download-artifact@v7
+        with:
+          name: prepared-state
+          path: q1_postagb_output/prepared/
+      - name: Run calib window ${{ matrix.window }} part ${{ matrix.part }}
+        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage calib --window-idx ${{ matrix.window }} --part-idx ${{ matrix.part }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: calib-w${{ matrix.window }}-p${{ matrix.part }}
+          path: q1_postagb_output/results/injection_calibration_w*.csv
+          if-no-files-found: warn
+          retention-days: 5
+
+  tess:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install TESS stack
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy astroquery lightkurve
+      - name: Unpack archival bundle
+        run: unzip -q -o postagb-q1-data.zip
+      - uses: actions/download-artifact@v7
+        with:
+          name: prepared-state
+          path: q1_postagb_output/prepared/
+      - name: Run TESS hot-star census (4-core parallel)
+        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage tess
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tess-results
+          path: q1_postagb_output/results/tess_hot_census.csv
+          if-no-files-found: warn
+          retention-days: 5
+
+  assemble:
+    needs: [prepare, cool, calib, tess]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install assemble stack
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy
+      - uses: actions/download-artifact@v7
+        with:
+          name: prepared-state
+          path: q1_postagb_output/prepared/
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cool-shard-*
+          path: q1_postagb_output/checkpoints/
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: calib-w*
+          path: q1_postagb_output/results/
+      - uses: actions/download-artifact@v7
+        with:
+          name: tess-results
+          path: q1_postagb_output/results/
+      - name: Assemble final figures, tables, macros & deliverables ZIP
+        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage assemble
+      - uses: actions/upload-artifact@v7
         with:
           name: q1_postagb_deliverables
           path: q1_postagb_deliverables.zip
           archive: false
-          if-no-files-found: warn
-
-      - name: Upload audit report & per-star checkpoints
-        if: always()
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: q1_postagb_checkpoints_and_logs
+          name: q1_postagb_audit_summary
           path: |
             q1_postagb_output/RUN_AUDIT_REPORT.md
-            q1_postagb_output/results/
-            q1_postagb_output/checkpoints/
-            q1_postagb_output/paper/
-          if-no-files-found: warn
+            q1_postagb_output/paper/macros.tex
+            q1_postagb_output/paper/tables_generated.tex
