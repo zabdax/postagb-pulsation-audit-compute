@@ -1,4 +1,4 @@
-﻿name: Run Q1 Post-AGB Pipeline v3.6 (Parallel Matrix)
+﻿name: Run Q1 Post-AGB Pipeline v3.7 (Final Q1 Polish)
 
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
       - name: Unpack archival bundle
         run: unzip -q -o postagb-q1-data.zip
       - name: Run prepare stage (Kluska SED + VizieR + ZTF nobs>=50)
-        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage prepare
+        run: python -u kaggle_q1_postagb_pipeline_v37.py --stage prepare
       - uses: actions/upload-artifact@v7
         with:
           name: prepared-state
@@ -36,11 +36,11 @@ jobs:
   cool:
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -52,8 +52,8 @@ jobs:
         with:
           name: prepared-state
           path: q1_postagb_output/prepared/
-      - name: Run cool shard ${{ matrix.shard }}/4
-        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage cool --shard-idx ${{ matrix.shard }} --num-shards 4
+      - name: Run cool shard ${{ matrix.shard }}/6
+        run: python -u kaggle_q1_postagb_pipeline_v37.py --stage cool --shard-idx ${{ matrix.shard }} --num-shards 6
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -83,7 +83,7 @@ jobs:
           name: prepared-state
           path: q1_postagb_output/prepared/
       - name: Run calib window ${{ matrix.window }} part ${{ matrix.part }}
-        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage calib --window-idx ${{ matrix.window }} --part-idx ${{ matrix.part }}
+        run: python -u kaggle_q1_postagb_pipeline_v37.py --stage calib --window-idx ${{ matrix.window }} --part-idx ${{ matrix.part }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -110,7 +110,7 @@ jobs:
           name: prepared-state
           path: q1_postagb_output/prepared/
       - name: Run TESS hot-star census (4-core parallel)
-        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage tess
+        run: python -u kaggle_q1_postagb_pipeline_v37.py --stage tess
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -147,7 +147,7 @@ jobs:
           name: tess-results
           path: q1_postagb_output/results/
       - name: Assemble final figures, tables, macros & deliverables ZIP
-        run: python -u kaggle_q1_postagb_pipeline_v36.py --stage assemble
+        run: python -u kaggle_q1_postagb_pipeline_v37.py --stage assemble
       - uses: actions/upload-artifact@v7
         with:
           name: q1_postagb_deliverables
