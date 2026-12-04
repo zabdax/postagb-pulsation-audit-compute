@@ -1,0 +1,141 @@
+name: Final audit v3.8 (M1H, M4_2OU, unguided all-12, uncapped calibration)
+
+# Runs on the compute repo only. The branch carries scripts, tests, the frozen
+# v3.7 pipeline and the public archival prepared light curves; never paper/.
+
+on:
+  push:
+    branches:
+      - final-audit-v38
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
+  DEPS: numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty pytest
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q $DEPS
+      - name: Dense-Cholesky gate (v3.8 models + v3.7 Eq. 1/2)
+        run: |
+          mkdir -p results/validation_v38_final
+          pytest -v tests/test_v38_models.py tests/test_likelihood_math_v37.py -k "v38 or eq1 or eq2 or m1h or m4 or ordered or occam or error_ledger" | tee results/validation_v38_final/pytest_v38_cloud.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v38-gate
+          path: |
+            results/validation_v38_final/pytest_v38_cloud.log
+            results/validation_v38_final/pytest_v38_dense_errors.json
+          retention-days: 14
+
+  real:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q $DEPS
+      - name: Real-star fits shard ${{ matrix.shard }}/6
+        run: python -u scripts/run_v38_final.py --part real --shard-idx ${{ matrix.shard }} --num-shards 6 --workers 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v38-real-${{ matrix.shard }}
+          path: results/validation_v38_final/ckpt_real/
+          if-no-files-found: warn
+          retention-days: 14
+
+  calib:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q $DEPS
+      - name: Calibration shard ${{ matrix.shard }}/13 (maxcall_inj = 1e6)
+        run: python -u scripts/run_v38_final.py --part calib --shard-idx ${{ matrix.shard }} --num-shards 13 --workers 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v38-calib-${{ matrix.shard }}
+          path: results/validation_v38_final/ckpt_calib/
+          if-no-files-found: warn
+          retention-days: 14
+
+  cleanroom:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q $DEPS
+      - name: Clean-room archived-code refit of AFGL 2688
+        run: python -u scripts/verify_reproducibility.py --refit AFGL2688
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v38-cleanroom
+          path: results/validation_v38_final/cleanroom_refit_AFGL2688.json
+          retention-days: 14
+
+  assemble:
+    needs: [real, calib]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q $DEPS
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v38-real-*
+          path: results/validation_v38_final/ckpt_real/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v38-calib-*
+          path: results/validation_v38_final/ckpt_calib/
+          merge-multiple: true
+      - name: Assemble CSVs
+        run: python -u scripts/run_v38_final.py --assemble
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation_v38_final_bundle
+          path: |
+            results/validation_v38_final/
+            !results/validation_v38_final/_pipeline_cwd/
+          retention-days: 30
