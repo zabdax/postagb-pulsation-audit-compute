@@ -1,0 +1,161 @@
+name: Stress audit v3.7 (Audits 1-5)
+
+on:
+  push:
+    branches:
+      - stress-audit-v37
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
+
+jobs:
+  audit1_and_5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify frozen v3.7 checksums
+        run: python scripts/checksums.py --check
+      - name: Install audit dependencies
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty pytest
+      - name: Run Audit 1 (dense likelihood, prior parity, Occam, Table/Macro parity)
+        run: |
+          mkdir -p results/validation_v37_stress
+          pytest -v tests/test_likelihood_math_v37.py | tee results/validation_v37_stress/pytest_audit1.log
+      - name: Run Audit 5 (exploratory correlations)
+        run: python -u scripts/audit_correlations_v37.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stress-audit1-5
+          path: results/validation_v37_stress/
+          retention-days: 7
+
+  audit2:
+    needs: audit1_and_5
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - name: Run Audit 2 shard ${{ matrix.shard }}/5
+        run: python -u scripts/audit_period_windows_v37.py --shard-idx ${{ matrix.shard }} --num-shards 5 --workers 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-audit2-shard-${{ matrix.shard }}
+          path: results/validation_v37_stress/ckpt_audit2/
+          if-no-files-found: warn
+          retention-days: 7
+
+  audit3:
+    needs: audit1_and_5
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - name: Run Audit 3 shard ${{ matrix.shard }}/10
+        run: python -u scripts/audit_expanded_calib_v37.py --shard-idx ${{ matrix.shard }} --num-shards 10 --workers 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-audit3-shard-${{ matrix.shard }}
+          path: results/validation_v37_stress/ckpt_audit3/
+          if-no-files-found: warn
+          retention-days: 7
+
+  audit4:
+    needs: audit1_and_5
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - name: Run Audit 4 shard ${{ matrix.shard }}/5 (M1_3mode, M4_OU, M4_Mat52)
+        run: python -u scripts/audit_alt_models_v37.py --models M1_3mode M4_OU M4_Mat52 --shard-idx ${{ matrix.shard }} --num-shards 5 --workers 4
+      - name: Run exact dense M4_Mat52 cross-check on small-N shard 0 (AFGL 2688, IRAS 23304+6147)
+        if: ${{ matrix.shard == 0 }}
+        run: python -u scripts/audit_alt_models_v37.py --models M4_Mat52_dense --shard-idx 0 --num-shards 5 --workers 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-audit4-shard-${{ matrix.shard }}
+          path: results/validation_v37_stress/ckpt_audit4/
+          if-no-files-found: warn
+          retention-days: 7
+
+  assemble:
+    needs: [audit1_and_5, audit2, audit3, audit4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -q numpy scipy pandas matplotlib pyarrow pyyaml astropy celerite2 dynesty
+      - uses: actions/download-artifact@v4
+        with:
+          name: stress-audit1-5
+          path: results/validation_v37_stress/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stress-audit2-shard-*
+          path: results/validation_v37_stress/ckpt_audit2/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stress-audit3-shard-*
+          path: results/validation_v37_stress/ckpt_audit3/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stress-audit4-shard-*
+          path: results/validation_v37_stress/ckpt_audit4/
+          merge-multiple: true
+      - name: Assemble Audits 2, 3, and 4 CSVs
+        run: |
+          python -u scripts/audit_period_windows_v37.py --assemble
+          python -u scripts/audit_expanded_calib_v37.py --assemble
+          python -u scripts/audit_alt_models_v37.py --assemble
+          rm -rf results/validation_v37_stress/_pipeline_cwd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validation_v37_stress_bundle
+          path: results/validation_v37_stress/
+          retention-days: 14
